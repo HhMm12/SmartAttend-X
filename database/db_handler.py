@@ -3,23 +3,51 @@ import pickle
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from database.models import Base, Student, AttendanceRecord, SpoofAlert
+from database.keys import load_key, LEGACY_KEY
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad
-import os
+import config
 
 
 class DatabaseHandler:
-    def __init__(self, db_path="attendance.db"):
+    def __init__(self, db_path=None, key=None):
         # Create SQLite database
+        db_path = db_path or config.DB_PATH
         self.engine = create_engine(f"sqlite:///{db_path}")
         Base.metadata.create_all(self.engine)
         Session = sessionmaker(bind=self.engine)
         self.session = Session()
 
-        # AES encryption key (32 bytes = AES-256)
-        self.key = b"SmartAttendance!SmartAttendance!"
+        # AES-256 key: from SMARTATTEND_AES_KEY or a git-ignored key file
+        self.key = key or load_key()
+        self._migrate_legacy_key()
 
         print("✅ Database initialized")
+
+    def _migrate_legacy_key(self):
+        """
+        Older versions encrypted embeddings with a key hardcoded in this file.
+        Re-encrypt any such rows with the current key (runs once, then no-ops).
+        """
+        if self.key == LEGACY_KEY:
+            return
+        migrated = 0
+        for student in self.session.query(Student).all():
+            try:
+                self.decrypt_embedding(student.embedding)
+                continue  # already uses the current key
+            except Exception:
+                pass
+            try:
+                embedding = self.decrypt_embedding(student.embedding, key=LEGACY_KEY)
+            except Exception:
+                print(f"⚠️  Could not decrypt embedding for {student.student_id}; re-enroll this student")
+                continue
+            student.embedding = self.encrypt_embedding(embedding)
+            migrated += 1
+        if migrated:
+            self.session.commit()
+            print(f"🔑 Re-encrypted {migrated} embedding(s) with the new key")
 
     # ---------- ENCRYPTION ----------
 
@@ -37,7 +65,7 @@ class DatabaseHandler:
         # Store IV + encrypted data together
         return cipher.iv + encrypted
 
-    def decrypt_embedding(self, encrypted_data):
+    def decrypt_embedding(self, encrypted_data, key=None):
         """
         Decrypts AES-256 encrypted embedding back to numpy array
         """
@@ -46,11 +74,14 @@ class DatabaseHandler:
         encrypted = encrypted_data[16:]
 
         # AES decryption
-        cipher = AES.new(self.key, AES.MODE_CBC, iv)
+        cipher = AES.new(key or self.key, AES.MODE_CBC, iv)
         decrypted = unpad(cipher.decrypt(encrypted), AES.block_size)
 
-        # Convert bytes back to numpy array
-        return pickle.loads(decrypted)
+        # Embeddings are always stored as numpy float arrays; refuse anything else
+        embedding = pickle.loads(decrypted)
+        if not isinstance(embedding, np.ndarray):
+            raise ValueError("Decrypted data is not an embedding array")
+        return embedding
 
     # ---------- STUDENT ENROLLMENT ----------
 

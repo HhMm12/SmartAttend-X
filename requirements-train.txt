@@ -1,0 +1,5 @@
+# Only needed to retrain the spoof CNN with train_spoof_model.py
+-r requirements.txt
+tensorflow
+scikit-learn
+tf2onnx

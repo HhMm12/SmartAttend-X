@@ -1,5 +1,18 @@
+# Python
 venv/
+.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# macOS
 .DS_Store
-.envmodels/*.dat
+
+# Secrets and local data (never commit these)
+.env
+instance/
+*.db
+*.db-journal
+
+# Large model files that are downloaded separately
+models/*.dat
