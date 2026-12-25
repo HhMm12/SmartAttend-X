@@ -70,10 +70,10 @@ file; see `.env.example`.
 | `SMARTATTEND_DB` | `attendance.db` | SQLite database path |
 | `SMARTATTEND_CLASSROOM_CAPTURE` | `true` | Turn classroom capture on or off |
 | `SMARTATTEND_REVIEW_QUEUE` | `true` | Turn the review queue on or off |
-| `SMARTATTEND_CLASSROOM_BURST_FRAMES` | `8` | Frames per camera capture |
-| `SMARTATTEND_SPOOF_REJECT_THRESHOLD` | `0.5` | Spoof probability above which a face is flagged |
-| `SMARTATTEND_SPOOF_UNCERTAIN_THRESHOLD` | `0.3` | Spoof probability from which a face needs review |
-| `SMARTATTEND_MATCH_CONFIDENT_THRESHOLD` | `0.6` | Similarity needed to mark present without review |
+| `SMARTATTEND_BURST_FRAMES` | `8` | Frames per camera capture |
+| `SMARTATTEND_SPOOF_REJECT` | `0.5` | Spoof probability above which a face is flagged |
+| `SMARTATTEND_SPOOF_UNCERTAIN` | `0.3` | Spoof probability from which a face needs review |
+| `SMARTATTEND_MATCH_CONFIDENT` | `0.6` | Similarity needed to mark present without review |
 
 Databases from the minor project keep working. New columns are added on
 first start, and embeddings encrypted with the old hardcoded key are
