@@ -16,3 +16,6 @@ instance/
 
 # Large model files that are downloaded separately
 models/*.dat
+
+# Research paper drafts (kept locally, not part of the code)
+paper/

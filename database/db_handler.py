@@ -2,7 +2,14 @@ import numpy as np
 import pickle
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from database.models import Base, Student, AttendanceRecord, SpoofAlert
+import json
+from database.models import (
+    Base,
+    Student,
+    AttendanceRecord,
+    SpoofAlert,
+    ExplainableAlert,
+)
 from database.keys import load_key, LEGACY_KEY
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad, unpad
@@ -18,11 +25,35 @@ class DatabaseHandler:
         Session = sessionmaker(bind=self.engine)
         self.session = Session()
 
+        self._add_missing_columns()
+
         # AES-256 key: from SMARTATTEND_AES_KEY or a git-ignored key file
         self.key = key or load_key()
         self._migrate_legacy_key()
 
         print("✅ Database initialized")
+
+    # Columns added after the minor project. create_all() makes new tables but
+    # never alters existing ones, so older attendance.db files get them here.
+    _NEW_COLUMNS = {
+        "attendance": {
+            "reason": "TEXT",
+            "source": "VARCHAR(20) DEFAULT 'live'",
+        },
+    }
+
+    def _add_missing_columns(self):
+        with self.engine.begin() as conn:
+            for table, columns in self._NEW_COLUMNS.items():
+                existing = {
+                    row[1]
+                    for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")
+                }
+                for name, ddl in columns.items():
+                    if name not in existing:
+                        conn.exec_driver_sql(
+                            f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"
+                        )
 
     def _migrate_legacy_key(self):
         """
@@ -208,3 +239,97 @@ class DatabaseHandler:
         if session_id:
             return self.session.query(SpoofAlert).filter_by(session_id=session_id).all()
         return self.session.query(SpoofAlert).all()
+
+    # ---------- CLASSROOM CAPTURE ----------
+
+    # How much each status "outranks" the others when a student is seen more
+    # than once in a session. A later, weaker result never overwrites a
+    # stronger one (e.g. an uncertain capture cannot undo PRESENT), and a
+    # proxy suspicion (FLAGGED) always surfaces for the faculty member.
+    STATUS_RANK = {"NEEDS_REVIEW": 1, "PRESENT": 2, "ABSENT": 3, "FLAGGED": 3}
+
+    def upsert_classroom_record(
+        self, student_id, student_name, session_id, confidence,
+        spoof_probability, status, reason,
+    ):
+        """
+        Creates or updates the attendance record for one student from a
+        classroom capture. Returns (record, changed).
+        """
+        record = (
+            self.session.query(AttendanceRecord)
+            .filter_by(student_id=student_id, session_id=session_id)
+            .first()
+        )
+        if record is None:
+            record = AttendanceRecord(
+                student_id=student_id,
+                student_name=student_name,
+                session_id=session_id,
+                confidence=confidence,
+                spoof_probability=spoof_probability,
+                status=status,
+                reason=reason,
+                source="classroom",
+            )
+            self.session.add(record)
+            self.session.commit()
+            return record, True
+
+        if self._is_locked(record):
+            return record, False
+
+        old_rank = self.STATUS_RANK.get(record.status, 0)
+        new_rank = self.STATUS_RANK.get(status, 0)
+        if new_rank > old_rank or (new_rank == old_rank and confidence > (record.confidence or 0)):
+            record.status = status
+            record.confidence = confidence
+            record.spoof_probability = spoof_probability
+            record.reason = reason
+            record.source = "classroom"
+            self.session.commit()
+            return record, True
+        return record, False
+
+    def _is_locked(self, record):
+        """Records a faculty member has already decided on are never changed automatically."""
+        return False
+
+    def record_explainable_alert(self, alert, status, attendance_id=None):
+        row = ExplainableAlert(
+            alert_id=alert["alert_id"],
+            session_id=alert["session_id"],
+            student_id=alert.get("student_id"),
+            attendance_id=attendance_id,
+            risk_score=alert["risk_score"],
+            severity=alert["severity"],
+            status=status,
+            signals_json=json.dumps(alert["signals"]),
+            reasons_json=json.dumps(alert["reasons"]),
+        )
+        self.session.add(row)
+        self.session.commit()
+        return row
+
+    def get_explainable_alerts(self, session_id=None, attendance_id=None):
+        q = self.session.query(ExplainableAlert)
+        if session_id:
+            q = q.filter_by(session_id=session_id)
+        if attendance_id is not None:
+            q = q.filter_by(attendance_id=attendance_id)
+        return q.order_by(ExplainableAlert.created_at.desc()).all()
+
+    @staticmethod
+    def alert_to_dict(row):
+        return {
+            "alert_id": row.alert_id,
+            "session_id": row.session_id,
+            "student_id": row.student_id,
+            "attendance_id": row.attendance_id,
+            "risk_score": row.risk_score,
+            "severity": row.severity,
+            "status": row.status,
+            "signals": json.loads(row.signals_json),
+            "reasons": json.loads(row.reasons_json),
+            "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
+        }

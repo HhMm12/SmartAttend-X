@@ -413,6 +413,67 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 
 .empty { text-align: center; padding: 40px 20px; color: var(--muted); font-size: 13px; }
 .empty .icon { font-size: 32px; margin-bottom: 10px; }
+
+/* ── CLASSROOM CAPTURE / REVIEW QUEUE (SmartAttend-X) ── */
+.nav-count {
+  margin-left: auto; background: var(--yellow); color: #111;
+  font-size: 10px; font-weight: 700; font-family: var(--mono);
+  padding: 1px 7px; border-radius: 10px;
+}
+.nav-count:empty { display: none; }
+.capture-grid { display: grid; grid-template-columns: 340px 1fr; gap: 20px; align-items: start; }
+.capture-preview {
+  width: 100%; border-radius: 10px; border: 1px solid var(--border);
+  background: #000; display: block;
+}
+.capture-placeholder {
+  border: 1px dashed var(--border2); border-radius: 10px; padding: 60px 20px;
+  text-align: center; color: var(--muted); font-size: 13px;
+}
+.drop-zone {
+  border: 1px dashed var(--border2); border-radius: 10px; padding: 18px;
+  text-align: center; color: var(--muted2); font-size: 12px; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.drop-zone:hover, .drop-zone.drag { border-color: var(--accent); background: rgba(59,130,246,0.06); }
+.count-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
+.count-box { background: var(--surface2); border-radius: 8px; padding: 10px 12px; }
+.count-box .n { font-size: 22px; font-weight: 700; font-family: var(--mono); }
+.count-box .l { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.face-list { display: flex; flex-direction: column; gap: 10px; }
+.face-item {
+  background: var(--surface2); border-radius: 8px; padding: 12px 14px;
+  border-left: 3px solid var(--muted);
+}
+.face-item.PRESENT { border-left-color: var(--green); }
+.face-item.NEEDS_REVIEW { border-left-color: var(--yellow); }
+.face-item.FLAGGED { border-left-color: var(--red); }
+.face-head { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.face-head .who { font-weight: 600; }
+.face-head .meta { margin-left: auto; font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.reason-list { margin: 8px 0 0 18px; font-size: 12px; color: var(--muted2); line-height: 1.6; }
+.signal-table { width: 100%; margin-top: 8px; font-size: 11px; font-family: var(--mono); }
+.signal-table td { padding: 3px 6px; border: none; color: var(--muted2); }
+.signal-bar { height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; min-width: 60px; }
+.signal-bar > div { height: 100%; background: var(--accent2); }
+.hint { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.spinner {
+  width: 14px; height: 14px; border: 2px solid rgba(255,255,255,0.3);
+  border-top-color: white; border-radius: 50%; animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.badge-NEEDS_REVIEW { background: rgba(245,158,11,0.15); color: var(--yellow); }
+.badge-FLAGGED { background: rgba(239,68,68,0.15); color: var(--red); }
+.badge-PRESENT { background: rgba(16,185,129,0.15); color: var(--green); }
+.badge-ABSENT { background: rgba(239,68,68,0.15); color: var(--red); }
+.badge-UNKNOWN { background: rgba(100,116,139,0.15); color: var(--muted2); }
+textarea.note {
+  width: 100%; background: var(--surface); border: 1px solid var(--border2); color: var(--text);
+  border-radius: 8px; padding: 8px 10px; font-family: var(--font); font-size: 12px;
+  resize: vertical; min-height: 38px; outline: none;
+}
+textarea.note:focus { border-color: var(--accent); }
+@media (max-width: 1100px) { .capture-grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -432,6 +493,9 @@ tr:hover td { background: rgba(255,255,255,0.02); }
     </button>
     <button class="nav-item" onclick="navigate('session')">
       <span class="icon">📷</span> Live Session
+    </button>
+    <button class="nav-item" id="nav-classroom" onclick="navigate('classroom')">
+      <span class="icon">🏫</span> Classroom Capture
     </button>
     <button class="nav-item" onclick="navigate('students')">
       <span class="icon">👥</span> Students
@@ -617,6 +681,66 @@ tr:hover td { background: rgba(255,255,255,0.02); }
             </table>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CLASSROOM CAPTURE -->
+  <div class="page" id="page-classroom">
+    <div class="topbar">
+      <div class="page-title">
+        <h1>Classroom Capture</h1>
+        <p>Mark several students at once from one photo or a short camera burst</p>
+      </div>
+      <div class="topbar-right">
+        <span class="badge badge-gray" id="cc-session-badge">No session yet</span>
+      </div>
+    </div>
+
+    <div class="capture-grid">
+      <div>
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-title">New Capture</div>
+          <div class="control-group" style="margin-top:0">
+            <div class="input-group">
+              <label>Course ID</label>
+              <input type="text" id="cc-course" placeholder="e.g. CS101" value="CS101">
+            </div>
+            <button class="btn btn-primary" id="cc-camera-btn" style="justify-content:center" onclick="classroomFromCamera()">
+              📷 Capture from Camera
+            </button>
+            <div class="drop-zone" id="cc-drop" onclick="document.getElementById('cc-file').click()">
+              ⬆ Or upload a classroom photo<br><span style="color:var(--muted)">click or drop an image here</span>
+            </div>
+            <input type="file" id="cc-file" accept="image/*" multiple style="display:none" onchange="classroomFromFiles(this.files)">
+            <button class="btn btn-ghost" style="justify-content:center" onclick="newClassroomSession()">↻ Start a new session</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-title">How decisions are made</div>
+          <div class="hint">
+            Every face is checked separately:<br>
+            <span class="badge badge-PRESENT">PRESENT</span> passed anti-spoofing and matched confidently<br>
+            <span class="badge badge-NEEDS_REVIEW">NEEDS REVIEW</span> the system is not sure, so faculty decides<br>
+            <span class="badge badge-FLAGGED">FLAGGED</span> proxy suspected: failed anti-spoofing, or the same student appears twice<br>
+            <span class="badge badge-UNKNOWN">UNKNOWN</span> not an enrolled student; nothing recorded<br><br>
+            Nobody is marked present on uncertain evidence. Each result lists its reasons and the signals behind its risk score.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="display:flex;align-items:center">
+          Result <span id="cc-message" style="margin-left:auto;font-weight:400;font-size:12px;color:var(--muted);text-transform:none;letter-spacing:0"></span>
+        </div>
+        <div id="cc-preview-wrap"><div class="capture-placeholder">🏫<br><br>Capture from the camera or upload a photo to see every detected face here.</div></div>
+        <div class="count-row" id="cc-counts" style="display:none">
+          <div class="count-box"><div class="n" style="color:var(--green)" id="cc-n-present">0</div><div class="l">Present</div></div>
+          <div class="count-box"><div class="n" style="color:var(--yellow)" id="cc-n-review">0</div><div class="l">Needs review</div></div>
+          <div class="count-box"><div class="n" style="color:var(--red)" id="cc-n-flagged">0</div><div class="l">Flagged</div></div>
+          <div class="count-box"><div class="n" style="color:var(--muted2)" id="cc-n-unknown">0</div><div class="l">Unknown</div></div>
+        </div>
+        <div class="face-list" id="cc-faces"></div>
       </div>
     </div>
   </div>
@@ -859,6 +983,7 @@ function navigate(page) {
   if (page === 'alerts')      loadAlerts();
   if (page === 'behavioral')  loadBehavioral();
   if (page === 'reports')     loadReports();
+  if (page === 'classroom')   loadClassroom();
 }
 
 // ── SESSION ──
@@ -1098,10 +1223,10 @@ async function loadAttendance() {
         ${r.spoof_prob.toFixed(2)} ${r.spoof_prob > 0.4 ? '⚠️' : '✓'}
       </td>
       <td>
-        <span class="badge ${r.status === 'PRESENT' ? 'badge-green' :
-                             r.status === 'ABSENT'  ? 'badge-red'   : 'badge-yellow'}">
-          ${r.status}
+        <span class="badge badge-${r.status}" title="${esc(r.reason || '')}">
+          ${r.status.replace('_',' ')}
         </span>
+        ${r.source === 'classroom' ? '<div style="font-size:10px;color:var(--muted);margin-top:3px">🏫 classroom</div>' : ''}
       </td>
       <td style="font-size:11px;color:var(--muted)">${r.timestamp}</td>
       <td>
@@ -1130,7 +1255,7 @@ async function loadAttendance() {
           <td>${r.name}</td>
           <td style="font-size:11px">${r.session_id}</td>
           <td style="font-family:var(--mono);font-size:12px">${(r.confidence*100).toFixed(1)}%</td>
-          <td><span class="badge ${r.status === 'PRESENT' ? 'badge-green' : 'badge-red'}" style="font-size:10px">${r.status}</span></td>
+          <td><span class="badge badge-${r.status}" style="font-size:10px">${r.status.replace('_',' ')}</span></td>
         </tr>
       `).join('');
     }
@@ -1406,6 +1531,123 @@ function toast(msg, type='success') {
   el.className   = `toast ${type} show`;
   setTimeout(() => el.className = 'toast', 3000);
 }
+
+// ── CLASSROOM CAPTURE ──
+let classroomSessionId = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function statusBadge(status) {
+  return `<span class="badge badge-${esc(status)}">${esc(String(status).replace('_',' '))}</span>`;
+}
+
+function signalsTable(signals) {
+  return `<table class="signal-table">${signals.map(s => `
+    <tr>
+      <td style="width:38%">${esc(s.name.replace(/_/g,' '))}</td>
+      <td style="width:28%"><div class="signal-bar"><div style="width:${(s.value*100).toFixed(0)}%"></div></div></td>
+      <td>value ${s.value.toFixed(2)} × weight ${s.weight.toFixed(2)} = ${s.contribution.toFixed(3)}</td>
+    </tr>`).join('')}</table>`;
+}
+
+function loadClassroom() {
+  document.getElementById('cc-session-badge').textContent = classroomSessionId || 'No session yet';
+}
+
+function newClassroomSession() {
+  classroomSessionId = null;
+  loadClassroom();
+  toast('Next capture starts a new session');
+}
+
+function setCapturing(on) {
+  const btn = document.getElementById('cc-camera-btn');
+  btn.disabled = on;
+  btn.innerHTML = on ? '<span class="spinner"></span> Capturing…' : '📷 Capture from Camera';
+  document.getElementById('cc-message').textContent = on ? 'Analysing faces…' : '';
+}
+
+async function classroomFromCamera() {
+  setCapturing(true);
+  try {
+    const res = await fetch('/classroom_capture', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({source: 'camera', course_id: document.getElementById('cc-course').value,
+                            session_id: classroomSessionId})
+    });
+    renderClassroom(await res.json());
+  } catch (e) { toast('Capture failed: ' + e, 'error'); }
+  setCapturing(false);
+}
+
+async function classroomFromFiles(files) {
+  if (!files || !files.length) return;
+  const form = new FormData();
+  [...files].forEach(f => form.append('images', f));
+  form.append('course_id', document.getElementById('cc-course').value);
+  if (classroomSessionId) form.append('session_id', classroomSessionId);
+  setCapturing(true);
+  try {
+    const res = await fetch('/classroom_capture', {method: 'POST', body: form});
+    renderClassroom(await res.json());
+  } catch (e) { toast('Upload failed: ' + e, 'error'); }
+  setCapturing(false);
+  document.getElementById('cc-file').value = '';
+}
+
+function renderClassroom(r) {
+  if (!r.success) { toast(r.message || 'Capture failed', 'error'); return; }
+  classroomSessionId = r.session_id;
+  loadClassroom();
+  toast(r.message);
+  document.getElementById('cc-message').textContent =
+    `${r.frames_used} frame(s) · ${r.enrolled_students} enrolled student(s)`;
+  document.getElementById('cc-preview-wrap').innerHTML =
+    r.annotated_image ? `<img class="capture-preview" src="${r.annotated_image}" alt="Annotated capture">` : '';
+  document.getElementById('cc-counts').style.display = 'grid';
+  document.getElementById('cc-n-present').textContent = r.counts.PRESENT;
+  document.getElementById('cc-n-review').textContent  = r.counts.NEEDS_REVIEW;
+  document.getElementById('cc-n-flagged').textContent = r.counts.FLAGGED;
+  document.getElementById('cc-n-unknown').textContent = r.counts.UNKNOWN;
+
+  const list = document.getElementById('cc-faces');
+  if (!r.faces.length) {
+    list.innerHTML = `<div class="empty"><div class="icon">🙈</div>No faces found. Make sure faces are well lit and facing the camera.${
+      r.enrolled_students === 0 ? '<br>No students are enrolled yet — enroll them on the Students page first.' : ''}</div>`;
+    return;
+  }
+  list.innerHTML = r.faces.map(f => `
+    <div class="face-item ${esc(f.status)}">
+      <div class="face-head">
+        <span style="font-family:var(--mono);color:var(--muted)">#${f.face_index}</span>
+        <span class="who">${esc(f.student_name || f.student_id || 'Unknown face')}</span>
+        ${statusBadge(f.status)}
+        ${f.recorded_status && f.recorded_status !== f.status ? `<span class="hint">record stays ${esc(f.recorded_status)}</span>` : ''}
+        <span class="meta">risk ${f.risk_score.toFixed(2)} · sim ${f.confidence.toFixed(2)} · spoof ${f.spoof_probability === null ? '—' : f.spoof_probability.toFixed(2)}</span>
+      </div>
+      <ul class="reason-list">${f.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      ${f.status !== 'PRESENT' ? signalsTable(f.signals) : ''}
+    </div>`).join('');
+  refreshReviewCount();
+}
+
+function refreshReviewCount() {}
+
+async function applyFeatureFlags() {
+  try {
+    const f = await (await fetch('/features')).json();
+    if (!f.classroom_capture) document.getElementById('nav-classroom').style.display = 'none';
+    window.FEATURES = f;
+  } catch (e) {}
+}
+
+const ccDrop = document.getElementById('cc-drop');
+['dragenter','dragover'].forEach(ev => ccDrop.addEventListener(ev, e => { e.preventDefault(); ccDrop.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev => ccDrop.addEventListener(ev, e => { e.preventDefault(); ccDrop.classList.remove('drag'); }));
+ccDrop.addEventListener('drop', e => classroomFromFiles(e.dataTransfer.files));
+applyFeatureFlags();
 
 loadDashboard();
 </script>

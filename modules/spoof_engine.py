@@ -38,6 +38,16 @@ class SpoofEngine:
             print(f"   ML inference error: {e}")
             return None
 
+    def ml_spoof_score(self, face_img):
+        """
+        Spoof probability from the CNN alone, or None if the model is
+        unavailable or inference failed. Used by classroom capture, where
+        blink and head-movement tracking per face is not available.
+        """
+        if self.session is None or face_img is None or face_img.size == 0:
+            return None
+        return self._ml_spoof_score(face_img)
+
     def _rule_based_score(self, blink_count, movement, ear):
         blink_score = 1.0 if blink_count < 2 else 0.0
         movement_score = 1.0 if movement < 3.0 else 0.0

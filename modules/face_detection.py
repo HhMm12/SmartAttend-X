@@ -47,6 +47,34 @@ class FaceDetector:
         # Return cropped face and its coordinates
         return cropped_face, (x, y, w, h)
 
+    def detect_faces(self, frame, min_size=48, padding_ratio=0.15):
+        """
+        Multi-face detection for classroom capture.
+        Returns a list of (cropped_face, (x, y, w, h), face_width_px),
+        left to right. face_width_px is the detector's own face width,
+        before padding, and is used to judge whether a face is big enough
+        to verify.
+        """
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = self.face_cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.1,
+            minNeighbors=6,
+            minSize=(min_size, min_size),
+        )
+
+        results = []
+        H, W = frame.shape[:2]
+        for (x, y, w, h) in sorted(faces, key=lambda f: f[0]):
+            pad = int(padding_ratio * w)
+            x0, y0 = max(0, x - pad), max(0, y - pad)
+            x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
+            crop = frame[y0:y1, x0:x1]
+            if crop.size == 0:
+                continue
+            results.append((crop, (int(x0), int(y0), int(x1 - x0), int(y1 - y0)), int(w)))
+        return results
+
     def draw_box(self, frame, coordinates, label="Face", color=(0, 255, 0)):
         """
         Draws a rectangle around detected face on the frame

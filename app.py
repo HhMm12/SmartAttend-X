@@ -1,18 +1,34 @@
 from flask import Flask, render_template, jsonify, request, Response
 import cv2
 import threading
+import time
+from datetime import datetime
+import numpy as np
+import config
 from database.models import Student, AttendanceRecord
 from modules.session_controller import AttendanceSessionController
+from modules.classroom_capture import ClassroomCapture
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # classroom photo uploads
 
 # ── GLOBALS ──
 controller = AttendanceSessionController()
+classroom = ClassroomCapture(
+    detector=controller.detector,
+    aligner=controller.aligner,
+    spoof=controller.spoof,
+    recognizer=controller.recognizer,
+    db=controller.db,
+)
 camera = None
 session_active = False
 latest_result = {}
 frame_lock = threading.Lock()
 current_frame = None
+latest_raw_frame = None      # unprocessed frame from the live session, for classroom capture
+camera_lock = threading.Lock()  # one reader of the physical camera at a time
+pipeline_lock = threading.Lock()  # the models and DB session are not thread-safe
 
 
 # ── CAMERA ──
@@ -31,28 +47,71 @@ def release_camera():
 
 
 def capture_frames():
-    global current_frame, latest_result, session_active
-    cam = get_camera()
-    while session_active:
-        ret, frame = cam.read()
-        if not ret:
-            break
-        result, processed_frame = controller.process_frame(frame)
-        latest_result = result
-        _, buffer = cv2.imencode(".jpg", processed_frame)
-        with frame_lock:
-            current_frame = buffer.tobytes()
-    release_camera()
+    global current_frame, latest_result, session_active, latest_raw_frame
+    with camera_lock:
+        cam = get_camera()
+        while session_active:
+            ret, frame = cam.read()
+            if not ret:
+                break
+            with frame_lock:
+                latest_raw_frame = frame.copy()
+            with pipeline_lock:
+                result, processed_frame = controller.process_frame(frame)
+            latest_result = result
+            _, buffer = cv2.imencode(".jpg", processed_frame)
+            with frame_lock:
+                current_frame = buffer.tobytes()
+        release_camera()
 
 
 def generate_frames():
-    global current_frame
+    last = None
     while True:
         with frame_lock:
-            if current_frame is None:
-                continue
             frame = current_frame
+        if frame is None or frame is last:
+            time.sleep(0.03)  # wait for a new frame instead of spinning a CPU core
+            continue
+        last = frame
         yield (b"--frame\r\n" b"Content-Type: image/jpeg\r\n\r\n" + frame + b"\r\n")
+
+
+def grab_burst(n_frames):
+    """
+    Frames for a classroom capture. While a live session owns the camera,
+    sample its latest frames; otherwise open the camera briefly.
+    """
+    frames = []
+    if session_active:
+        last_id = None
+        deadline = time.time() + 3.0
+        while len(frames) < n_frames and time.time() < deadline:
+            with frame_lock:
+                f = latest_raw_frame
+            if f is not None and id(f) != last_id:
+                frames.append(f.copy())
+                last_id = id(f)
+            time.sleep(0.05)
+        return frames
+
+    if not camera_lock.acquire(timeout=5):
+        return frames
+    try:
+        cam = cv2.VideoCapture(0)
+        if not cam.isOpened():
+            return frames
+        for _ in range(5):  # let exposure settle
+            cam.read()
+        for _ in range(n_frames):
+            ok, f = cam.read()
+            if ok:
+                frames.append(f)
+            time.sleep(0.04)
+        cam.release()
+    finally:
+        camera_lock.release()
+    return frames
 
 
 # ── PAGES ──
@@ -149,6 +208,8 @@ def get_attendance():
                 "spoof_prob": r.spoof_probability,
                 "status": r.status,
                 "timestamp": str(r.timestamp),
+                "reason": r.reason,
+                "source": r.source or "live",
             }
             for r in records
         ]
@@ -302,6 +363,83 @@ def override_alert():
     except Exception as e:
         controller.db.session.rollback()
         return jsonify({"success": False, "message": str(e)})
+
+
+# ── CLASSROOM (MULTI-FACE) CAPTURE ──
+def _decode_upload(file_storage):
+    data = np.frombuffer(file_storage.read(), dtype=np.uint8)
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+@app.route("/features")
+def features():
+    return jsonify(
+        {
+            "classroom_capture": config.FEATURE_CLASSROOM_CAPTURE,
+            "review_queue": config.FEATURE_REVIEW_QUEUE,
+        }
+    )
+
+
+@app.route("/classroom_capture", methods=["POST"])
+def classroom_capture():
+    """
+    Marks attendance for every face in one classroom capture.
+    Send either multipart images (field "images", one or more files) or JSON
+    {"source": "camera"} to grab a short burst from the webcam.
+    Optional: course_id, session_id (to add to an existing session).
+    """
+    if not config.FEATURE_CLASSROOM_CAPTURE:
+        return jsonify({"success": False, "message": "Classroom capture is turned off"}), 404
+
+    payload = request.form if request.files else (request.get_json(silent=True) or {})
+    course_id = (payload.get("course_id") or "CS101").strip() or "CS101"
+
+    if request.files:
+        frames = [_decode_upload(f) for f in request.files.getlist("images")]
+        frames = [f for f in frames if f is not None]
+        if not frames:
+            return jsonify({"success": False, "message": "Could not read the uploaded image(s)"}), 400
+    elif payload.get("source") == "camera":
+        frames = grab_burst(config.CLASSROOM_BURST_FRAMES)
+        if not frames:
+            return jsonify({"success": False, "message": "Could not read from the camera"}), 503
+    else:
+        return jsonify({"success": False, "message": "Upload an image or use source=camera"}), 400
+
+    # Reuse the live session if one is running, else the session the page is
+    # already using, else start a new classroom session id.
+    session_id = (
+        (controller.session_id if session_active else None)
+        or payload.get("session_id")
+        or f"{course_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    )
+
+    try:
+        with pipeline_lock:
+            controller.db.session.expire_all()
+            result = classroom.process(frames, session_id)
+    except Exception as e:
+        controller.db.session.rollback()
+        print(f"Classroom capture error: {e}")
+        return jsonify({"success": False, "message": f"Capture failed: {e}"}), 500
+
+    c = result["counts"]
+    result["success"] = True
+    result["message"] = (
+        f"{result['faces_detected']} face(s): {c['PRESENT']} present, "
+        f"{c['NEEDS_REVIEW']} need review, {c['FLAGGED']} flagged, {c['UNKNOWN']} unknown"
+    )
+    return jsonify(result)
+
+
+@app.route("/explainable_alerts")
+def explainable_alerts():
+    controller.db.session.expire_all()
+    rows = controller.db.get_explainable_alerts(session_id=request.args.get("session_id"))
+    return jsonify([controller.db.alert_to_dict(r) for r in rows])
 
 
 if __name__ == "__main__":
