@@ -407,7 +407,11 @@ def classroom_capture():
     elif payload.get("source") == "camera":
         frames = grab_burst(config.CLASSROOM_BURST_FRAMES)
         if not frames:
-            return jsonify({"success": False, "message": "Could not read from the camera"}), 503
+            return jsonify({"success": False, "message": (
+                "Could not read from the camera. Close other apps using it, and on macOS allow "
+                "camera access for the app you started SmartAttend-X from (System Settings > "
+                "Privacy & Security > Camera), then restart it."
+            )}), 503
     else:
         return jsonify({"success": False, "message": "Upload an image or use source=camera"}), 400
 
@@ -490,4 +494,4 @@ def explainable_alerts():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, threaded=True, port=5001)
+    app.run(debug=True, threaded=True, port=config.PORT)

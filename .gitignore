@@ -19,3 +19,4 @@ models/*.dat
 
 # Research paper drafts (kept locally, not part of the code)
 paper/
+.claude/

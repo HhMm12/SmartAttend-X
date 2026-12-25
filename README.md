@@ -26,7 +26,8 @@ Dual-Layer Anti-Spoofing*.
   - `UNKNOWN`: not an enrolled student. Nothing is recorded.
 
   Every decision lists its reasons, and the signals behind its risk score
-  (value × weight = contribution).
+  (value × weight = contribution, risk = sum, capped at 1). Severity comes
+  from the risk score: high ≥ 0.75, medium ≥ 0.4, otherwise low.
 - **Faculty review queue.** Uncertain and flagged records wait for a faculty
   member, who approves (present) or rejects (absent). The reviewer, note, time
   and previous status are kept. A decided record is never changed
@@ -94,8 +95,8 @@ Alert format:
 ```json
 {
   "alert_id": "uuid", "session_id": "CS101_20261225_101500", "student_id": "S1",
-  "risk_score": 0.58, "severity": "high", "status": "FLAGGED",
-  "signals": [{"name": "spoof_probability", "value": 0.97, "weight": 0.55, "contribution": 0.534}],
+  "risk_score": 0.97, "severity": "high", "status": "FLAGGED",
+  "signals": [{"name": "spoof_probability", "value": 0.97, "weight": 1.0, "contribution": 0.97}],
   "reasons": ["Face failed the anti-spoofing check (spoof probability 0.97, limit 0.50) ..."],
   "created_at": "2026-12-25T10:15:00Z"
 }

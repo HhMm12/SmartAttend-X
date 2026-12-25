@@ -116,6 +116,9 @@ def test_same_student_twice_flags_one_and_reviews_other(db):
     r = capture(db, [((50, 50, 120, 120), 0.05, 1), ((300, 50, 120, 120), 0.05, 1)])
     statuses = sorted(f["status"] for f in r["faces"])
     assert statuses == ["FLAGGED", "NEEDS_REVIEW"]
+    # one shared record, and both faces report its final status
+    assert {f["recorded_status"] for f in r["faces"]} == {"FLAGGED"}
+    assert db.get_attendance_by_session("CS101_test")[0].status == "FLAGGED"
 
 
 def test_uncertain_capture_does_not_undo_present(db):

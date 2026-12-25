@@ -30,13 +30,25 @@ NEEDS_REVIEW = "NEEDS_REVIEW"
 FLAGGED = "FLAGGED"
 UNKNOWN = "UNKNOWN"
 
-# Weights of the signals that make up the explainable risk score (sum to 1).
+# Risk score = min(1, sum of value x weight). Each weight is how much risk
+# that signal carries on its own, so one decisive signal (a certain spoof,
+# a duplicate identity) is enough for a high score.
 SIGNAL_WEIGHTS = {
-    "spoof_probability": 0.55,     # CNN spoof probability, averaged over the burst
-    "identity_uncertainty": 0.20,  # how far the match is below "confident"
-    "duplicate_identity": 0.20,    # same student matched twice in one capture
-    "face_too_small": 0.05,        # face too small to verify reliably
+    "spoof_probability": 1.0,      # CNN spoof probability, averaged over the burst
+    "duplicate_identity": 0.8,     # 1 = a closer face has this identity, 0.5 = shares it with a weaker one
+    "identity_uncertainty": 0.4,   # how far the match is below "confident"
+    "face_too_small": 0.3,         # face too small to verify reliably
 }
+
+# Severity follows the risk score, so the two never disagree.
+SEVERITY_BANDS = ((0.75, "high"), (0.4, "medium"), (0.0, "low"))
+
+
+def severity_for(risk):
+    for floor, name in SEVERITY_BANDS:
+        if risk >= floor:
+            return name
+    return "low"
 
 STATUS_COLORS = {  # BGR, for the annotated image
     PRESENT: (129, 185, 16),
@@ -57,7 +69,7 @@ def _signal(name, value):
     }
 
 
-def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
+def evaluate_face(ml_score, best_match, face_px, duplicate=False, shares_identity=False, cfg=config):
     """
     Decide the status of one face. Pure function: no models, no database.
 
@@ -66,6 +78,8 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
     face_px    detected face width in pixels
     duplicate  True if another face in the same capture matched this student
                with a higher similarity
+    shares_identity  True if this is the closest of several faces matching
+               the same student (it may be the real student, so it is reviewed)
     """
     sid = best_match.get("student_id")
     conf = float(best_match.get("confidence") or 0.0)
@@ -79,12 +93,13 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
     signals = [
         _signal("spoof_probability", spoof_value),
         _signal("identity_uncertainty", identity_unc),
-        _signal("duplicate_identity", 1.0 if duplicate else 0.0),
+        _signal("duplicate_identity", 1.0 if duplicate else 0.5 if shares_identity else 0.0),
         _signal("face_too_small", 1.0 if too_small else 0.0),
     ]
     risk = round(min(1.0, sum(s["contribution"] for s in signals)), 3)
 
-    def result(status, severity=None):
+    def result(status):
+        severity = severity_for(risk) if status in (NEEDS_REVIEW, FLAGGED) else None
         return {
             "status": status,
             "student_id": sid if status != UNKNOWN else None,
@@ -102,11 +117,10 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
         reasons.append("Anti-spoofing check could not run on this face, so it cannot be verified automatically.")
         if conf < cfg.MATCH_POSSIBLE_THRESHOLD:
             return result(UNKNOWN)
-        return result(NEEDS_REVIEW, "low")
+        return result(NEEDS_REVIEW)
 
     # 2. Failed anti-spoofing: proxy suspected.
     if ml_score > cfg.SPOOF_REJECT_THRESHOLD:
-        high = ml_score > cfg.SPOOF_HIGH_THRESHOLD
         reasons.append(
             f"Face failed the anti-spoofing check (spoof probability {ml_score:.2f}, "
             f"limit {cfg.SPOOF_REJECT_THRESHOLD:.2f}); it looks like a printed photo or a screen."
@@ -115,7 +129,7 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
             reasons.append(f"The face resembles enrolled student {sid} (similarity {conf:.2f}).")
         else:
             reasons.append("The face does not match any enrolled student closely.")
-        return result(FLAGGED, "high" if high else "medium")
+        return result(FLAGGED)
 
     # 3. Nobody enrolled looks like this face.
     if not sid or conf < cfg.MATCH_POSSIBLE_THRESHOLD:
@@ -131,7 +145,14 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
             f"Another face in this capture matched {sid} more closely; two faces "
             f"cannot both be the same student, which suggests a photo or a look-alike."
         )
-        return result(FLAGGED, "high")
+        return result(FLAGGED)
+
+    # 4b. Closest of several faces matching one student: may be the real one.
+    if shares_identity:
+        reasons.append(
+            f"Another face in this capture also resembles {sid}; please confirm who is who."
+        )
+        return result(NEEDS_REVIEW)
 
     # 5. Too small to trust either check.
     if too_small:
@@ -139,7 +160,7 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
             f"Face is only {face_px} px wide (needs {cfg.CLASSROOM_VERIFY_MIN_FACE_PX} px) — "
             f"too small to verify reliably. Ask the student to move closer or capture again."
         )
-        return result(NEEDS_REVIEW, "low")
+        return result(NEEDS_REVIEW)
 
     # 6. Spoof score in the uncertain band.
     if ml_score >= cfg.SPOOF_UNCERTAIN_THRESHOLD:
@@ -148,7 +169,7 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
             f"between {cfg.SPOOF_UNCERTAIN_THRESHOLD:.2f} and {cfg.SPOOF_REJECT_THRESHOLD:.2f})."
         )
         reasons.append(f"Best match is {sid} (similarity {conf:.2f}).")
-        return result(NEEDS_REVIEW, "medium")
+        return result(NEEDS_REVIEW)
 
     # 7. Weak identity match.
     if conf < cfg.MATCH_CONFIDENT_THRESHOLD:
@@ -158,7 +179,7 @@ def evaluate_face(ml_score, best_match, face_px, duplicate=False, cfg=config):
             f"above {cfg.MATCH_CONFIDENT_THRESHOLD:.2f})."
         )
         reasons.append(f"Passed anti-spoofing (spoof probability {ml_score:.2f}).")
-        return result(NEEDS_REVIEW, "low")
+        return result(NEEDS_REVIEW)
 
     # 8. All checks passed.
     reasons.append(f"Passed anti-spoofing (spoof probability {ml_score:.2f}).")
@@ -263,19 +284,15 @@ class ClassroomCapture:
             candidates.append({"track": t, "ml": ml, **match})
 
         dups = mark_duplicates(candidates)
+        dup_ids = {candidates[j]["student_id"] for j in dups}
 
         faces = []
         for i, c in enumerate(candidates):
-            ev = evaluate_face(c["ml"], c, c["track"]["face_px"], duplicate=i in dups)
-            # The closest match of a duplicated identity also needs a human look.
-            if i not in dups and ev["status"] == PRESENT and any(
-                candidates[j]["student_id"] == c["student_id"] for j in dups
-            ):
-                ev["status"] = NEEDS_REVIEW
-                ev["severity"] = "medium"
-                ev["reasons"].append(
-                    f"Another face in this capture also resembles {c['student_id']}; please confirm who is who."
-                )
+            ev = evaluate_face(
+                c["ml"], c, c["track"]["face_px"],
+                duplicate=i in dups,
+                shares_identity=i not in dups and c["student_id"] in dup_ids,
+            )
             sid = ev["student_id"]
             ev.update(
                 face_index=i + 1,
@@ -303,6 +320,7 @@ class ClassroomCapture:
 
     def _persist(self, faces, session_id):
         now = datetime.now(timezone.utc).isoformat()
+        records = {}
         for f in faces:
             record = None
             if f["student_id"]:
@@ -316,7 +334,7 @@ class ClassroomCapture:
                     reason=" ".join(f["reasons"]),
                 )
                 f["attendance_id"] = record.id
-                f["recorded_status"] = record.status
+                records[record.id] = record
             if f["status"] in (NEEDS_REVIEW, FLAGGED):
                 alert = {
                     "alert_id": str(uuid.uuid4()),
@@ -332,6 +350,10 @@ class ClassroomCapture:
                     alert, f["status"], attendance_id=record.id if record else None
                 )
                 f["alert_id"] = alert["alert_id"]
+        # Several faces can share one record (duplicates); report its final status.
+        for f in faces:
+            if f.get("attendance_id") in records:
+                f["recorded_status"] = records[f["attendance_id"]].status
 
     # ---------- annotated preview (kept in memory, never saved) ----------
 

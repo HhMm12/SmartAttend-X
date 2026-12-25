@@ -25,8 +25,24 @@ def test_spoof_is_flagged_with_reason():
 
 
 def test_medium_spoof_is_flagged_medium():
-    r = evaluate_face(0.7, match("S1", 0.75), face_px=120)
+    r = evaluate_face(0.6, match("S1", 0.75), face_px=120)
     assert (r["status"], r["severity"]) == (FLAGGED, "medium")
+
+
+def test_closest_face_of_a_shared_identity_is_reviewed():
+    r = evaluate_face(0.05, match("S1", 0.85), face_px=120, shares_identity=True)
+    assert (r["status"], r["severity"]) == (NEEDS_REVIEW, "medium")
+
+
+def test_severity_always_matches_risk_score():
+    from modules.classroom_capture import severity_for
+    for ml in (0.0, 0.2, 0.35, 0.45, 0.6, 0.8, 0.95):
+        for conf in (0.42, 0.52, 0.58, 0.8):
+            for px in (40, 120):
+                for dup in (False, True):
+                    r = evaluate_face(ml, match("S1", conf), face_px=px, duplicate=dup)
+                    if r["severity"]:
+                        assert r["severity"] == severity_for(r["risk_score"])
 
 
 def test_uncertain_spoof_goes_to_review_not_present():

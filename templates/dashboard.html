@@ -208,7 +208,7 @@ body {
 
 .badge {
   font-size: 11px; font-weight: 700;
-  padding: 3px 10px; border-radius: 20px; font-family: var(--mono);
+  padding: 3px 10px; border-radius: 20px; font-family: var(--mono); white-space: nowrap;
 }
 
 .badge-green  { background: rgba(16,185,129,0.15);  color: var(--green); }
@@ -1659,7 +1659,7 @@ function renderClassroom(r) {
         <span style="font-family:var(--mono);color:var(--muted)">#${f.face_index}</span>
         <span class="who">${esc(f.student_name || f.student_id || 'Unknown face')}</span>
         ${statusBadge(f.status)}
-        ${f.recorded_status && f.recorded_status !== f.status ? `<span class="hint">record stays ${esc(f.recorded_status)}</span>` : ''}
+        ${f.recorded_status && f.recorded_status !== f.status ? `<span class="hint">student's record: ${esc(f.recorded_status.replace('_',' '))}</span>` : ''}
         <span class="meta">risk ${f.risk_score.toFixed(2)} · sim ${f.confidence.toFixed(2)} · spoof ${f.spoof_probability === null ? '—' : f.spoof_probability.toFixed(2)}</span>
       </div>
       <ul class="reason-list">${f.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
