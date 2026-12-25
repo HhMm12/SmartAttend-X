@@ -3,6 +3,7 @@ import pickle
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 import json
+from datetime import datetime
 from database.models import (
     Base,
     Student,
@@ -39,6 +40,11 @@ class DatabaseHandler:
         "attendance": {
             "reason": "TEXT",
             "source": "VARCHAR(20) DEFAULT 'live'",
+            "review_decision": "VARCHAR(20)",
+            "review_note": "TEXT",
+            "reviewed_by": "VARCHAR(100)",
+            "reviewed_at": "DATETIME",
+            "status_before_review": "VARCHAR(20)",
         },
     }
 
@@ -293,7 +299,7 @@ class DatabaseHandler:
 
     def _is_locked(self, record):
         """Records a faculty member has already decided on are never changed automatically."""
-        return False
+        return record.reviewed_at is not None
 
     def record_explainable_alert(self, alert, status, attendance_id=None):
         row = ExplainableAlert(
@@ -332,4 +338,90 @@ class DatabaseHandler:
             "signals": json.loads(row.signals_json),
             "reasons": json.loads(row.reasons_json),
             "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
+        }
+
+    # ---------- FACULTY REVIEW QUEUE ----------
+
+    REVIEWABLE = ("NEEDS_REVIEW", "FLAGGED")
+
+    def get_review_queue(self):
+        """Records waiting for a faculty decision, oldest first."""
+        return (
+            self.session.query(AttendanceRecord)
+            .filter(AttendanceRecord.status.in_(self.REVIEWABLE))
+            .filter(AttendanceRecord.reviewed_at.is_(None))
+            .order_by(AttendanceRecord.timestamp.asc())
+            .all()
+        )
+
+    def get_review_history(self, limit=50):
+        return (
+            self.session.query(AttendanceRecord)
+            .filter(AttendanceRecord.reviewed_at.isnot(None))
+            .order_by(AttendanceRecord.reviewed_at.desc())
+            .limit(limit)
+            .all()
+        )
+
+    def review_record(self, attendance_id, decision, reviewer, note=""):
+        """
+        Applies a faculty decision. decision: "approve" (mark PRESENT) or
+        "reject" (mark ABSENT). Approving a FLAGGED record overrides a proxy
+        suspicion, so it needs a note explaining why.
+        Returns the updated record. Raises ValueError for invalid input.
+        """
+        decision = (decision or "").strip().lower()
+        if decision not in ("approve", "reject"):
+            raise ValueError("decision must be 'approve' or 'reject'")
+        reviewer = (reviewer or "").strip()
+        if not reviewer:
+            raise ValueError("Enter the reviewer's name")
+        note = (note or "").strip()
+
+        record = self.session.get(AttendanceRecord, int(attendance_id))
+        if record is None:
+            raise ValueError("Attendance record not found")
+        if record.reviewed_at is not None:
+            raise ValueError("This record has already been reviewed")
+        if record.status not in self.REVIEWABLE:
+            raise ValueError(f"Record is {record.status}, not waiting for review")
+        if decision == "approve" and record.status == "FLAGGED" and not note:
+            raise ValueError("Add a note to approve a flagged record (it overrides a proxy alert)")
+
+        record.status_before_review = record.status
+        record.status = "PRESENT" if decision == "approve" else "ABSENT"
+        record.review_decision = "APPROVED" if decision == "approve" else "REJECTED"
+        record.review_note = note or None
+        record.reviewed_by = reviewer[:100]
+        record.reviewed_at = datetime.utcnow()
+        self.session.commit()
+        return record
+
+    def mark_manual_decision(self, record, reviewer="Faculty", note=None):
+        """A faculty member changed a status by hand; protect it from automatic updates."""
+        if record.reviewed_at is None:
+            record.status_before_review = record.status_before_review or record.status
+        record.review_decision = "MANUAL"
+        record.reviewed_by = reviewer
+        record.review_note = note
+        record.reviewed_at = datetime.utcnow()
+
+    @staticmethod
+    def record_to_dict(r):
+        return {
+            "id": r.id,
+            "student_id": r.student_id,
+            "name": r.student_name,
+            "session_id": r.session_id,
+            "confidence": r.confidence,
+            "spoof_prob": r.spoof_probability,
+            "status": r.status,
+            "reason": r.reason,
+            "source": r.source or "live",
+            "timestamp": str(r.timestamp),
+            "review_decision": r.review_decision,
+            "review_note": r.review_note,
+            "reviewed_by": r.reviewed_by,
+            "reviewed_at": str(r.reviewed_at) if r.reviewed_at else None,
+            "status_before_review": r.status_before_review,
         }

@@ -507,6 +507,9 @@ textarea.note:focus { border-color: var(--accent); }
 
   <div class="nav-section">
     <div class="nav-label">Analysis</div>
+    <button class="nav-item" id="nav-review" onclick="navigate('review')">
+      <span class="icon">📝</span> Review Queue <span class="nav-count" id="review-count"></span>
+    </button>
     <button class="nav-item" onclick="navigate('alerts')">
       <span class="icon">⚠️</span> Proxy Alerts
     </button>
@@ -857,6 +860,37 @@ textarea.note:focus { border-color: var(--accent); }
     </div>
   </div>
 
+  <!-- REVIEW QUEUE -->
+  <div class="page" id="page-review">
+    <div class="topbar">
+      <div class="page-title">
+        <h1>Review Queue</h1>
+        <p>Faculty decides every uncertain or suspicious record — the system never penalises a student on its own</p>
+      </div>
+      <div class="topbar-right">
+        <div class="input-group" style="width:220px">
+          <input type="text" id="rq-reviewer" placeholder="Your name (reviewer)">
+        </div>
+        <button class="btn btn-ghost" onclick="loadReview()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px">
+      <div class="card-title">Waiting for a decision <span class="badge badge-yellow" id="rq-pending-n" style="margin-left:8px">0</span></div>
+      <div class="face-list" id="rq-pending"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Recently reviewed</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Student</th><th>Session</th><th>Was</th><th>Decision</th><th>Now</th><th>Reviewer</th><th>Note</th><th>When</th></tr></thead>
+          <tbody id="rq-history"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- PROXY ALERTS -->
   <div class="page" id="page-alerts">
     <div class="topbar">
@@ -984,6 +1018,7 @@ function navigate(page) {
   if (page === 'behavioral')  loadBehavioral();
   if (page === 'reports')     loadReports();
   if (page === 'classroom')   loadClassroom();
+  if (page === 'review')      loadReview();
 }
 
 // ── SESSION ──
@@ -1633,7 +1668,6 @@ function renderClassroom(r) {
   refreshReviewCount();
 }
 
-function refreshReviewCount() {}
 
 async function applyFeatureFlags() {
   try {
@@ -1647,7 +1681,80 @@ const ccDrop = document.getElementById('cc-drop');
 ['dragenter','dragover'].forEach(ev => ccDrop.addEventListener(ev, e => { e.preventDefault(); ccDrop.classList.add('drag'); }));
 ['dragleave','drop'].forEach(ev => ccDrop.addEventListener(ev, e => { e.preventDefault(); ccDrop.classList.remove('drag'); }));
 ccDrop.addEventListener('drop', e => classroomFromFiles(e.dataTransfer.files));
-applyFeatureFlags();
+
+// ── FACULTY REVIEW QUEUE ──
+async function refreshReviewCount() {
+  if (window.FEATURES && !window.FEATURES.review_queue) return;
+  try {
+    const r = await (await fetch('/review_queue')).json();
+    document.getElementById('review-count').textContent = r.pending && r.pending.length ? r.pending.length : '';
+  } catch (e) {}
+}
+
+async function loadReview() {
+  const saved = localStorage.getItem('reviewer');
+  const rev = document.getElementById('rq-reviewer');
+  if (saved && !rev.value) rev.value = saved;
+  let r;
+  try { r = await (await fetch('/review_queue')).json(); }
+  catch (e) { toast('Could not load the review queue', 'error'); return; }
+  if (!r.success) { toast(r.message, 'error'); return; }
+
+  document.getElementById('rq-pending-n').textContent = r.pending.length;
+  document.getElementById('review-count').textContent = r.pending.length || '';
+  const box = document.getElementById('rq-pending');
+  box.innerHTML = r.pending.length ? r.pending.map(item => {
+    const a = item.alerts[0];
+    return `
+    <div class="face-item ${esc(item.status)}" id="rq-item-${item.id}">
+      <div class="face-head">
+        <span class="who">${esc(item.name)} <span style="color:var(--muted);font-weight:400">(${esc(item.student_id)})</span></span>
+        ${statusBadge(item.status)}
+        ${a ? `<span class="badge badge-${a.severity === 'high' ? 'red' : a.severity === 'medium' ? 'yellow' : 'gray'}">${esc(a.severity)} risk ${a.risk_score.toFixed(2)}</span>` : ''}
+        <span class="meta">${esc(item.session_id)} · ${esc(item.timestamp.slice(0,19))}</span>
+      </div>
+      <ul class="reason-list">${(a ? a.reasons : [item.reason || 'No reason recorded']).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      ${a ? signalsTable(a.signals) : ''}
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:flex-start">
+        <textarea class="note" id="rq-note-${item.id}" placeholder="${item.status === 'FLAGGED' ? 'Note required to approve a flagged record' : 'Optional note'}"></textarea>
+        <button class="btn btn-green" onclick="decide(${item.id}, 'approve')">✓ Approve (present)</button>
+        <button class="btn btn-red" onclick="decide(${item.id}, 'reject')">✕ Reject (absent)</button>
+      </div>
+    </div>`;
+  }).join('') : '<div class="empty"><div class="icon">✅</div>Nothing to review. Uncertain or flagged faces from classroom captures appear here.</div>';
+
+  document.getElementById('rq-history').innerHTML = r.history.length ? r.history.map(h => `
+    <tr>
+      <td>${esc(h.name)}</td>
+      <td style="font-family:var(--mono);font-size:11px">${esc(h.session_id)}</td>
+      <td>${h.status_before_review ? statusBadge(h.status_before_review) : '—'}</td>
+      <td>${esc(h.review_decision)}</td>
+      <td>${statusBadge(h.status)}</td>
+      <td>${esc(h.reviewed_by)}</td>
+      <td style="color:var(--muted2);font-size:12px">${esc(h.review_note || '')}</td>
+      <td style="font-family:var(--mono);font-size:11px">${esc((h.reviewed_at || '').slice(0,19))}</td>
+    </tr>`).join('') : '<tr><td colspan="8" class="empty">No decisions yet</td></tr>';
+}
+
+async function decide(id, decision) {
+  const reviewer = document.getElementById('rq-reviewer').value.trim();
+  if (!reviewer) { toast('Enter your name as reviewer first', 'error'); document.getElementById('rq-reviewer').focus(); return; }
+  localStorage.setItem('reviewer', reviewer);
+  const note = document.getElementById('rq-note-' + id).value;
+  const res = await fetch('/review_decision', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({record_id: id, decision, reviewer, note})
+  });
+  const r = await res.json();
+  toast(r.message, r.success ? 'success' : 'error');
+  if (r.success) loadReview();
+}
+
+(async () => {
+  await applyFeatureFlags();
+  if (window.FEATURES && !window.FEATURES.review_queue) document.getElementById('nav-review').style.display = 'none';
+  else refreshReviewCount();
+})();
 
 loadDashboard();
 </script>

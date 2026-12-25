@@ -63,3 +63,36 @@ def test_attendance_includes_reason_and_source(client):
 def test_dashboard_has_classroom_page(client):
     html = client.get("/").get_data(as_text=True)
     assert 'id="page-classroom"' in html
+
+
+def test_review_queue_endpoints(client):
+    import app as app_module
+    from modules.classroom_capture import NEEDS_REVIEW
+    db = app_module.controller.db
+    rec, _ = db.upsert_classroom_record("API1", "Api Student", "CS101_api", 0.55, 0.1,
+                                        NEEDS_REVIEW, "Weak match")
+    body = client.get("/review_queue").get_json()
+    assert any(p["id"] == rec.id for p in body["pending"])
+
+    bad = client.post("/review_decision", json={"record_id": rec.id, "decision": "approve"})
+    assert bad.status_code == 400  # reviewer missing
+
+    ok = client.post("/review_decision", json={"record_id": rec.id, "decision": "approve",
+                                               "reviewer": "Prof. Test"})
+    assert ok.status_code == 200 and ok.get_json()["record"]["status"] == "PRESENT"
+    body = client.get("/review_queue").get_json()
+    assert not any(p["id"] == rec.id for p in body["pending"])
+    assert body["history"][0]["id"] == rec.id
+
+
+def test_dashboard_has_review_page(client):
+    assert 'id="page-review"' in client.get("/").get_data(as_text=True)
+
+
+def test_features_can_be_turned_off(client, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "FEATURE_CLASSROOM_CAPTURE", False)
+    monkeypatch.setattr(config, "FEATURE_REVIEW_QUEUE", False)
+    assert client.post("/classroom_capture", json={"source": "camera"}).status_code == 404
+    assert client.get("/review_queue").status_code == 404
+    assert client.get("/features").get_json() == {"classroom_capture": False, "review_queue": False}

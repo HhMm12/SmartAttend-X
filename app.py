@@ -303,6 +303,8 @@ def manual_mark():
 
         if record:
             record.status = status
+            # A faculty member decided; classroom captures must not change it again.
+            controller.db.mark_manual_decision(record, note=f"Manually marked {status}")
             controller.db.session.commit()
             return jsonify(
                 {"success": True, "message": f"{student_name} marked {status}"}
@@ -433,6 +435,51 @@ def classroom_capture():
         f"{c['NEEDS_REVIEW']} need review, {c['FLAGGED']} flagged, {c['UNKNOWN']} unknown"
     )
     return jsonify(result)
+
+
+# ── FACULTY REVIEW QUEUE ──
+def _review_enabled():
+    return config.FEATURE_REVIEW_QUEUE
+
+
+@app.route("/review_queue")
+def review_queue():
+    if not _review_enabled():
+        return jsonify({"success": False, "message": "Review queue is turned off"}), 404
+    db = controller.db
+    db.session.expire_all()
+    items = []
+    for r in db.get_review_queue():
+        d = db.record_to_dict(r)
+        d["alerts"] = [db.alert_to_dict(a) for a in db.get_explainable_alerts(attendance_id=r.id)]
+        items.append(d)
+    history = [db.record_to_dict(r) for r in db.get_review_history()]
+    return jsonify({"success": True, "pending": items, "history": history})
+
+
+@app.route("/review_decision", methods=["POST"])
+def review_decision():
+    """
+    Faculty decision on a NEEDS_REVIEW or FLAGGED record.
+    JSON: {record_id, decision: "approve" | "reject", reviewer, note}
+    """
+    if not _review_enabled():
+        return jsonify({"success": False, "message": "Review queue is turned off"}), 404
+    data = request.get_json(silent=True) or {}
+    try:
+        with pipeline_lock:
+            record = controller.db.review_record(
+                data.get("record_id"), data.get("decision"),
+                data.get("reviewer"), data.get("note", ""),
+            )
+    except (ValueError, TypeError) as e:
+        controller.db.session.rollback()
+        return jsonify({"success": False, "message": str(e)}), 400
+    return jsonify({
+        "success": True,
+        "message": f"{record.student_name} marked {record.status}",
+        "record": controller.db.record_to_dict(record),
+    })
 
 
 @app.route("/explainable_alerts")

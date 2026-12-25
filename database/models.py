@@ -34,6 +34,13 @@ class AttendanceRecord(Base):
     reason = Column(Text, nullable=True)
     # Where the record came from: "live" (single-face session) or "classroom"
     source = Column(String(20), nullable=True, default="live")
+    # Faculty review (set once a person has decided; the system then leaves
+    # the record alone)
+    review_decision = Column(String(20), nullable=True)  # APPROVED / REJECTED / MANUAL
+    review_note = Column(Text, nullable=True)
+    reviewed_by = Column(String(100), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    status_before_review = Column(String(20), nullable=True)
 
     def __repr__(self):
         return f"<Attendance {self.student_id} - {self.status}>"
